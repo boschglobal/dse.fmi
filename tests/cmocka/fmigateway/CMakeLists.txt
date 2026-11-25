@@ -56,6 +56,7 @@ add_library(modelcgateway_runtime OBJECT
     ${DSE_MODELC_SOURCE_DIR}/model/model.c
     ${DSE_MODELC_SOURCE_DIR}/model/mcl.c
     ${DSE_MODELC_SOURCE_DIR}/model/ncodec.c
+    ${DSE_MODELC_SOURCE_DIR}/model/runtime.c
     ${DSE_MODELC_SOURCE_DIR}/model/schema.c
     ${DSE_MODELC_SOURCE_DIR}/model/signal.c
     ${DSE_MODELC_SOURCE_DIR}/model/trace.c

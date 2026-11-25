@@ -273,18 +273,6 @@ fmi2Status fmi2GetReal(fmi2Component c, const fmi2ValueReference vr[],
     assert(c);
     FmuInstanceData* fmu = (FmuInstanceData*)c;
 
-    if (fmu->direct_index.map) {
-        /* Direct Indexing via FMI 2 Value Bypass Map: vr == offset address. */
-        for (size_t i = 0; i < nvr; i++) {
-            if (vr[i] > fmu->direct_index.size) {
-                fmu_log(fmu, fmi2Error, "Error", "Invalid direct index");
-                continue;
-            }
-            value[i] = *(double*)(fmu->direct_index.map + vr[i]);
-        }
-        return fmi2OK;
-    }
-
     /* Vector based indexing. */
     for (size_t i = 0; i < nvr; i++) {
         double* signal =
@@ -399,18 +387,6 @@ fmi2Status fmi2SetReal(fmi2Component c, const fmi2ValueReference vr[],
     assert(c);
     FmuInstanceData* fmu = (FmuInstanceData*)c;
 
-    if (fmu->direct_index.map) {
-        /* Direct Indexing via FMI 2 Value Bypass Map: vr == offset address. */
-        for (size_t i = 0; i < nvr; i++) {
-            if (vr[i] > fmu->direct_index.size) {
-                fmu_log(fmu, fmi2Error, "Error", "Invalid direct index");
-                continue;
-            }
-            *(double*)(fmu->direct_index.map + vr[i]) = value[i];
-        }
-        return fmi2OK;
-    }
-
     /* Vector based indexing. */
     for (size_t i = 0; i < nvr; i++) {
         double* signal = fmu_variable_find(&fmu->variables.scalar.input, vr[i]);
@@ -470,6 +446,7 @@ fmi2Status fmi2SetString(fmi2Component c, const fmi2ValueReference vr[],
         FmuSignalVectorIndex* idx =
             fmu_variable_find(&fmu->variables.binary.rx, vr[i]);
         if (idx == NULL) {
+            /* No related binary variable, handle as normal string. */
             FmuVariable* var = vector_find(&fmu->variables.string.input,
                 &(FmuVariable){ .vr = vr[i] }, 0, NULL);
             if (var) {

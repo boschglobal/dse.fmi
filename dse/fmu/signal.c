@@ -220,6 +220,7 @@ static FmuSignalVector* __allocate_sv(xmlDoc* doc, bool is_binary)
     if (count == 0) return NULL;
 
     FmuSignalVector* sv = calloc(1, sizeof(FmuSignalVector));
+    sv->deep_copy = true;
     sv->count = count;
     sv->signal = calloc(count, sizeof(char*));
     if (is_binary) {
@@ -292,10 +293,13 @@ static void fmu_default_signals_setup(FmuInstanceData* fmu)
 static void fmu_default_signals_remove(FmuInstanceData* fmu)
 {
     if (fmu->data == NULL) return;
+
     for (FmuSignalVector* sv = fmu->data; sv && sv->signal; sv++) {
+        if (sv->deep_copy == false) continue;
+
         if (sv->signal) {
             for (uint32_t i = 0; i < sv->count; i++) {
-                free(sv->signal[i]);
+                free((char*)sv->signal[i]);
             }
             free(sv->signal);
         }

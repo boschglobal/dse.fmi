@@ -194,7 +194,7 @@ void fmu_variable_index(
 
             /* Index this variable. */
             assert(sv_idx < sv->count);
-            sv->signal[sv_idx] = strdup((char*)name);
+            sv->signal[sv_idx] = (const char*)strdup((char*)name);
             if (is_binary) {
                 __index_binary_variable(
                     fmu, sv, sv_idx, scalarVariable, vr, causality);

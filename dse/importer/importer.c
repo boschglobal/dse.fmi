@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+#define _GNU_SOURCE
 #include <assert.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -73,7 +74,7 @@ static struct option long_options[] = {
     { "step_size", optional_argument, NULL, 's' },
     { "steps", optional_argument, NULL, 'X' },
     { "platform", optional_argument, NULL, 'P' },
-    { "signal_bus", no_argument, NULL, 'B' },
+    { "push_pull", no_argument, NULL, 'B' },
     { "verbose", no_argument, NULL, 'v' },
     { "csv", required_argument, NULL, 'c' },
     { "init", required_argument, NULL, 'I' },
@@ -89,7 +90,7 @@ static inline void print_usage()
     printf("      [-s, --step_size]\n");
     printf("      [-X, --steps]\n");
     printf("      [-P, --platform] (defaults to linux-amd64)\n");
-    printf("      [-B, --signal_bus]\n");
+    printf("      [-B, --push_pull]\n");
     printf("      [-v, --verbose]\n");
     printf("      [-c, --csv=<csv_file>]\n");
     printf("      [-I, --init=<vr=value,...>] (Real, set before init)\n");
@@ -253,51 +254,16 @@ static int _run_fmu2_cosim(modelDescription* desc, void* handle,
     if (do_step == NULL) return EINVAL;
 
     for (size_t step = 0; step < steps; step++) {
-        network_truncate();
-
-        /* Loopback the binary data. */
-        /* From FMU perspective: TX -> Bus (-> Rx). */
-        for (size_t i = 0; i < desc->binary.tx_count; i++) {
-            if (desc->binary.tx_binary_info == NULL) continue;
-            if (desc->binary.tx_binary_info[i] == NULL) continue;
-            if (desc->binary.tx_binary_info[i]->mime_type == NULL) continue;
-            if (desc->binary.val_tx_binary[i] == NULL) continue;
-            size_t data_len = strlen(desc->binary.val_tx_binary[i]);
-            char*  ncodec_tx =
-                dse_ascii85_decode(desc->binary.val_tx_binary[i], &data_len);
-            free(desc->binary.val_tx_binary[i]);
-            desc->binary.val_tx_binary[i] = NULL;
-
-            network_push(
-                "one_network",  // TODO: Currently only one network signal.
-                desc->binary.tx_binary_info[i]->mime_type, (uint8_t*)ncodec_tx,
-                data_len);
-            free(ncodec_tx);
-        }
-        /* Inject a CAN Frame. */
-        if (desc->binary.tx_count && desc->binary.tx_binary_info &&
-            desc->binary.tx_binary_info[0] &&
-            desc->binary.tx_binary_info[0]->mime_type &&
-            strcmp(desc->binary.tx_binary_info[0]->type, "frame") == 0) {
-            char msg[128];
-            snprintf(msg, sizeof(msg), "Hello from Importer (%zu)", step + 1);
-            network_inject_frame("one_network",
-                desc->binary.tx_binary_info[0]->mime_type, (42 + step * 10),
-                (uint8_t*)msg, strlen(msg) + 1);
-        }
-        /* From FMU perspective: (TX ->) Bus -> Rx. */
         for (size_t i = 0; i < desc->binary.rx_count; i++) {
             if (desc->binary.rx_binary_info == NULL) continue;
             if (desc->binary.rx_binary_info[i]->mime_type == NULL) continue;
 
-            size_t data_len = 0;
-            char*  ncodec_rx = NULL;
-            network_pull("one_network",
-                desc->binary.rx_binary_info[i]->mime_type,
-                (uint8_t**)&ncodec_rx, &data_len);
-            desc->binary.val_rx_binary[i] =
-                dse_ascii85_encode(ncodec_rx, data_len);
-            free(ncodec_rx);
+            char msg[128];
+            snprintf(msg, sizeof(msg), "Importer to FMU RX:%zu (step=%zu)", i,
+                step + 1);
+            network_push(desc->binary.rx_binary_info[i]->mime_type,
+                (uint8_t**)&desc->binary.val_rx_binary[i],
+                &desc->binary.val_size_rx_binary[i], 1000 + i, msg, true);
         }
 
         set_string(fmu, desc->binary.vr_rx_binary, desc->binary.rx_count,
@@ -307,6 +273,7 @@ static int _run_fmu2_cosim(modelDescription* desc, void* handle,
             if (desc->binary.val_rx_binary[i]) {
                 free(desc->binary.val_rx_binary[i]);
                 desc->binary.val_rx_binary[i] = NULL;
+                desc->binary.val_size_rx_binary[i] = 0;
             }
         }
         set_real(fmu, desc->real.vr_rx_real, desc->real.rx_count,
@@ -324,6 +291,14 @@ static int _run_fmu2_cosim(modelDescription* desc, void* handle,
         /* Read from FMU. */
         get_real(fmu, desc->real.vr_tx_real, desc->real.tx_count,
             desc->real.val_tx_real);
+        for (size_t i = 0; i < desc->binary.tx_count; i++) {
+            /* Release the current string. */
+            if (desc->binary.val_tx_binary[i]) {
+                free(desc->binary.val_tx_binary[i]);
+                desc->binary.val_tx_binary[i] = NULL;
+                desc->binary.val_size_tx_binary[i] = 0;
+            }
+        }
         get_string(fmu, desc->binary.vr_tx_binary, desc->binary.tx_count,
             desc->binary.val_tx_binary);
         for (size_t i = 0; i < desc->binary.tx_count; i++) {
@@ -331,6 +306,31 @@ static int _run_fmu2_cosim(modelDescription* desc, void* handle,
             if (desc->binary.val_tx_binary[i]) {
                 desc->binary.val_tx_binary[i] =
                     strdup(desc->binary.val_tx_binary[i]);
+                desc->binary.val_size_tx_binary[i] =
+                    strlen(desc->binary.val_tx_binary[i]) + 1;
+            } else {
+                desc->binary.val_size_tx_binary[i] = 0;
+            }
+        }
+
+        /* From FMU perspective: (TX ->) Bus -> Rx. */
+        for (size_t i = 0; i < desc->binary.tx_count; i++) {
+            if (desc->binary.tx_binary_info == NULL) continue;
+            if (desc->binary.tx_binary_info[i]->mime_type == NULL) continue;
+            char buffer[1024];
+            network_pull(desc->binary.tx_binary_info[i]->mime_type,
+                (uint8_t*)desc->binary.val_tx_binary[i],
+                desc->binary.val_size_tx_binary[i], buffer, sizeof(buffer),
+                true);
+            char* p = buffer;
+            while (strlen(p)) {
+                char* msg = NULL;
+                asprintf(&msg, "FMU TX:%zu to Importer: %s", i, p);
+                _log(msg);
+                free(msg);
+
+                p = p + strlen(p) + 1;
+                if (p >= buffer + sizeof(buffer)) break;
             }
         }
 
@@ -339,7 +339,6 @@ static int _run_fmu2_cosim(modelDescription* desc, void* handle,
 
         _apply_samples(csv, model_time);
     }
-    network_close();
 
     if (desc->real.tx_count <= 50 || __verbose__) {
         _log("Scalar Variables (RX):");
@@ -352,10 +351,12 @@ static int _run_fmu2_cosim(modelDescription* desc, void* handle,
             _log("  [%d] %lf", desc->real.vr_tx_real[i],
                 desc->real.val_tx_real[i]);
         }
-        _log("String Variables:");
-        for (size_t i = 0; i < desc->binary.tx_count; i++) {
-            _log("  [%d] %s", desc->binary.vr_tx_binary[i],
-                desc->binary.val_tx_binary[i]);
+        if (__verbose__) {
+            _log("String Variables:");
+            for (size_t i = 0; i < desc->binary.tx_count; i++) {
+                _log("  [%d] %s", desc->binary.vr_tx_binary[i],
+                    desc->binary.val_tx_binary[i]);
+            }
         }
     }
 
@@ -467,54 +468,21 @@ static int _run_fmu3_cosim(modelDescription* desc, void* handle,
     /* fmi3DoStep */
     fmi3DoStep do_step = dlsym(handle, "fmi3DoStep");
     if (do_step == NULL) return EINVAL;
+    fmi3FreeInstance free_instance = dlsym(handle, "fmi3FreeInstance");
+    if (free_instance == NULL) return EINVAL;
 
     for (size_t step = 0; step < steps; step++) {
-        network_truncate();
-
-        /* Loopback the binary data. */
-        /* From FMU perspective: TX -> Bus (-> Rx). */
-        for (size_t i = 0; i < desc->binary.tx_count; i++) {
-            if (desc->binary.tx_binary_info == NULL) continue;
-            if (desc->binary.tx_binary_info[i] == NULL) continue;
-            if (desc->binary.tx_binary_info[i]->mime_type == NULL) continue;
-            if (desc->binary.val_tx_binary[i] == NULL) continue;
-
-            size_t data_len = strlen(desc->binary.val_tx_binary[i]);
-            char*  ncodec_tx =
-                dse_ascii85_decode(desc->binary.val_tx_binary[i], &data_len);
-            free(desc->binary.val_tx_binary[i]);
-            desc->binary.val_tx_binary[i] = NULL;
-
-            network_push(
-                "one_network",  // TODO: Currently only one network signal.
-                desc->binary.tx_binary_info[i]->mime_type, (uint8_t*)ncodec_tx,
-                data_len);
-            free(ncodec_tx);
-        }
-        /* Inject a CAN Frame. */
-        if (desc->binary.tx_count && desc->binary.tx_binary_info &&
-            desc->binary.tx_binary_info[0] &&
-            desc->binary.tx_binary_info[0]->mime_type &&
-            strcmp(desc->binary.tx_binary_info[0]->type, "frame") == 0) {
-            char msg[128];
-            snprintf(msg, sizeof(msg), "Hello from Importer (%zu)", step + 1);
-            network_inject_frame("one_network",
-                desc->binary.tx_binary_info[0]->mime_type, (42 + step * 10),
-                (uint8_t*)msg, strlen(msg) + 1);
-        }
-        /* From FMU perspective: (TX ->) Bus -> Rx. */
         for (size_t i = 0; i < desc->binary.rx_count; i++) {
             if (desc->binary.rx_binary_info == NULL) continue;
+            if (desc->binary.rx_binary_info[i] == NULL) continue;
             if (desc->binary.rx_binary_info[i]->mime_type == NULL) continue;
 
-            size_t data_len = 0;
-            char*  ncodec_rx = NULL;
-            network_pull("one_network",
-                desc->binary.rx_binary_info[i]->mime_type,
-                (uint8_t**)&ncodec_rx, &data_len);
-            desc->binary.val_rx_binary[i] =
-                dse_ascii85_encode(ncodec_rx, data_len);
-            free(ncodec_rx);
+            char msg[128];
+            snprintf(msg, sizeof(msg), "Importer to FMU RX:%zu (step=%zu)", i,
+                step + 1);
+            network_push(desc->binary.rx_binary_info[i]->mime_type,
+                (uint8_t**)&desc->binary.val_rx_binary[i],
+                &desc->binary.val_size_rx_binary[i], 1000 + i, msg, true);
         }
 
         set_binary(fmu, desc->binary.vr_rx_binary, desc->binary.rx_count,
@@ -525,6 +493,7 @@ static int _run_fmu3_cosim(modelDescription* desc, void* handle,
             if (desc->binary.val_rx_binary[i]) {
                 free(desc->binary.val_rx_binary[i]);
                 desc->binary.val_rx_binary[i] = NULL;
+                desc->binary.val_size_rx_binary[i] = 0;
             }
         }
         set_float64(fmu, desc->real.vr_rx_real, desc->real.rx_count,
@@ -534,7 +503,13 @@ static int _run_fmu3_cosim(modelDescription* desc, void* handle,
             _log("Calling fmi3DoStep(): model_time=%f, step_size=%f",
                 model_time, step_size);
         }
-        int rc = do_step(fmu, model_time, step_size);
+        fmi3Boolean event_handling_needed = false;
+        fmi3Boolean terminate_simulation = false;
+        fmi3Boolean early_return = false;
+        fmi3Float64 last_successful_time = model_time;
+        int         rc =
+            do_step(fmu, model_time, step_size, true, &event_handling_needed,
+                &terminate_simulation, &early_return, &last_successful_time);
         if (rc != 0) {
             _log("step() returned error code: %d", rc);
         }
@@ -542,26 +517,67 @@ static int _run_fmu3_cosim(modelDescription* desc, void* handle,
         /* Read from FMU. */
         get_float64(fmu, desc->real.vr_tx_real, desc->real.tx_count,
             desc->real.val_tx_real, desc->real.tx_count);
+        for (size_t i = 0; i < desc->binary.tx_count; i++) {
+            free(desc->binary.val_tx_binary[i]);
+            desc->binary.val_tx_binary[i] = NULL;
+            desc->binary.val_size_tx_binary[i] = 0;
+        }
         get_binary(fmu, desc->binary.vr_tx_binary, desc->binary.tx_count,
             desc->binary.val_size_tx_binary, desc->binary.val_tx_binary,
             desc->binary.tx_count);
         for (size_t i = 0; i < desc->binary.tx_count; i++) {
-            /* Duplicate received strings (in-case FMU releases). */
             if (desc->binary.val_tx_binary[i]) {
                 desc->binary.val_tx_binary[i] =
                     strdup(desc->binary.val_tx_binary[i]);
+                if (desc->binary.val_tx_binary[i] == NULL) {
+                    _log("ERROR: could not copy FMU binary output");
+                    for (size_t j = i + 1; j < desc->binary.tx_count; j++) {
+                        desc->binary.val_tx_binary[j] = NULL;
+                        desc->binary.val_size_tx_binary[j] = 0;
+                    }
+                    free_instance(fmu);
+                    return ENOMEM;
+                }
+                desc->binary.val_size_tx_binary[i] =
+                    strlen(desc->binary.val_tx_binary[i]) + 1;
+            } else {
+                desc->binary.val_size_tx_binary[i] = 0;
+            }
+        }
+
+        /* From FMU perspective: (TX ->) Bus -> Rx. */
+        for (size_t i = 0; i < desc->binary.tx_count; i++) {
+            if (desc->binary.tx_binary_info == NULL) continue;
+            if (desc->binary.tx_binary_info[i] == NULL) continue;
+            if (desc->binary.tx_binary_info[i]->mime_type == NULL) continue;
+            char buffer[1024];
+            network_pull(desc->binary.tx_binary_info[i]->mime_type,
+                (uint8_t*)desc->binary.val_tx_binary[i],
+                desc->binary.val_size_tx_binary[i], buffer, sizeof(buffer),
+                true);
+            char* p = buffer;
+            while (strlen(p)) {
+                _log("FMU TX:%zu to Importer: %s", i, p);
+                p = p + strlen(p) + 1;
+                if (p >= buffer + sizeof(buffer)) break;
             }
         }
 
         /* Increment model time. */
-        model_time += step_size;
+        model_time =
+            early_return ? last_successful_time : model_time + step_size;
 
         _apply_samples(csv, model_time);
+        if (terminate_simulation) break;
     }
-    network_close();
 
     if (desc->real.tx_count <= 50 || __verbose__) {
-        _log("Scalar Variables:");
+        _log("Scalar Variables (RX):");
+        for (size_t i = 0; i < desc->real.rx_count; i++) {
+            _log("  [%d] %lf", desc->real.vr_rx_real[i],
+                desc->real.val_rx_real[i]);
+        }
+        _log("Scalar Variables (TX):");
         for (size_t i = 0; i < desc->real.tx_count; i++) {
             _log("  [%d] %lf", desc->real.vr_tx_real[i],
                 desc->real.val_tx_real[i]);
@@ -576,8 +592,6 @@ static int _run_fmu3_cosim(modelDescription* desc, void* handle,
 
     /* Terminate/Free the FMU
      * ====================== */
-    fmi3FreeInstance free_instance = dlsym(handle, "fmi3FreeInstance");
-    if (free_instance == NULL) return EINVAL;
     free_instance(fmu);
 
     return 0;
@@ -586,7 +600,7 @@ static int _run_fmu3_cosim(modelDescription* desc, void* handle,
 
 static inline void _parse_arguments(int argc, char** argv, double* step_size,
     unsigned int* steps, const char** fmu_path, const char** platform,
-    bool* signal_bus, const char** csv_path, InitList* init_real,
+    bool* push_pull, const char** csv_path, InitList* init_real,
     InitList* init_string)
 {
     extern int   optind, optopt;
@@ -620,7 +634,7 @@ static inline void _parse_arguments(int argc, char** argv, double* step_size,
             *platform = optarg;
             break;
         case 'B':
-            *signal_bus = 1;
+            *push_pull = 1;
             break;
         case 'v':
             __verbose__ = 1;
@@ -645,7 +659,7 @@ static inline void _parse_arguments(int argc, char** argv, double* step_size,
     }
 }
 
-extern bool signal_bus_enabled;
+bool push_pull_enabled;
 
 int main(int argc, char** argv)
 {
@@ -663,7 +677,7 @@ int main(int argc, char** argv)
     /* Parse arguments
      * =============== */
     _parse_arguments(argc, argv, &step_size, &steps, &fmu_path, &platform,
-        &signal_bus_enabled, &csv_path, &init_real, &init_string);
+        &push_pull_enabled, &csv_path, &init_real, &init_string);
     getcwd(_cwd, PATH_MAX);
     if (fmu_path == NULL) {
         fmu_path = _cwd;

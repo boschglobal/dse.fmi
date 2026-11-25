@@ -151,10 +151,13 @@ static inline void _set_binary_variable(
     ModelSignalIndex idx = signal_index(m, sv->alias, sv->signal[index]);
     if (idx.binary == NULL) return;
 
+    /* In the gateway the FmuSignalVector is allocated (and must be free'd)
+    however the members of that object are a shallow copy of a SignalVector. */
     FmuSignalVectorIndex* fmu_idx = calloc(1, sizeof(FmuSignalVectorIndex));
     fmu_idx->sv = calloc(1, sizeof(FmuSignalVector));
+    fmu_idx->sv->deep_copy = false;
     fmu_idx->sv->binary = idx.sv->binary;
-    fmu_idx->sv->signal = (char**)idx.sv->signal;
+    fmu_idx->sv->signal = idx.sv->signal;
     fmu_idx->sv->length = idx.sv->length;
     fmu_idx->sv->buffer_size = idx.sv->buffer_size;
     fmu_idx->vi = idx.signal;

@@ -51,6 +51,9 @@ center footer Dynamic Simulation Environment
 */
 
 
+#define FMIMODELC_VIRTUAL_MODEL_NAME "__fmu_modelc_runtime__"
+
+
 /* runtime.c */
 DLL_PRIVATE void fmimodelc_index_scalar_signals(FmuInstanceData* fmu);
 DLL_PRIVATE void fmimodelc_index_binary_signals(FmuInstanceData* fmu);

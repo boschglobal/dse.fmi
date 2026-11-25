@@ -10,18 +10,6 @@
 #define UNUSED(x) ((void)x)
 
 
-static int __attribute__((unused)) _reset_binary_signal(void* value, void* data)
-{
-    UNUSED(data);
-
-    SimbusVectorIndex* idx = value;
-    if (idx && idx->sbv && idx->vi < idx->sbv->count) {
-        idx->sbv->length[idx->vi] = 0;
-    }
-    return 0;
-}
-
-
 /**
 fmu_signals_reset
 =================
@@ -38,16 +26,20 @@ void fmu_signals_reset(FmuInstanceData* fmu)
     assert(fmu);
 
     if (fmu->variables.signals_reset) return;
-
-    // Calling reset on the SimBus vector causes networking issues as
-    // data is not exchanged between all nodes. A different method of
-    // connecting to the SimBus vector is required (NetBus) to decouple
-    // from the SimBus vector (which has an inverse lifecycle to the
-    // Model representation of a Binary Vector).
-    //
-    // simbus_vector_binary_reset(m->model.sim);
-
     fmu->variables.signals_reset = true;
+
+    RuntimeModelDesc* m = fmu->data;
+    assert(m);
+    ModelInstanceSpec* vm =
+        modelc_get_model_instance(m->model.sim, FMIMODELC_VIRTUAL_MODEL_NAME);
+    if (vm && vm->model_desc) {
+        for (SignalVector* sv = vm->model_desc->sv; sv && sv->name; sv++) {
+            if (sv->is_binary == false) continue;
+            for (uint32_t i = 0; i < sv->count; i++) {
+                signal_reset(sv, i);
+            }
+        }
+    }
 }
 
 

@@ -203,10 +203,10 @@ typedef struct FmuSignalVTable {
 
 
 typedef struct FmuSignalVector {
-    HashMap   index;  // map{signal:uint32_t} -> index to vectors
-    uint32_t  count;
-    char**    signal;
-    uint32_t* uid;
+    bool deep_copy;  // Object represents a deep copy, free members.
+
+    uint32_t     count;
+    const char** signal;
 
     /* Scalar Signals. */
     double* scalar;
@@ -337,12 +337,6 @@ typedef struct FmuInstanceData {
         /* NLT for var/signal mirroring. */
         FmuVarTableMarshalItem* marshal_list;
     } var_table;
-
-    /* FMU Direct Index. */
-    struct {
-        void*    map; /* Active when set. */
-        uint32_t size;
-    } direct_index;
 } FmuInstanceData;
 
 

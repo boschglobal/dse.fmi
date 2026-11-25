@@ -105,14 +105,11 @@ DLL_PRIVATE modelDescription* parse_model_desc(
 
 /* signal_bus.c */
 char* network_mime_type_value(const char* mime_type, const char* key);
-void  network_inject_frame(const char* name, const char* mime_type, int32_t id,
-     uint8_t* data, size_t len);
-void  network_push(
-     const char* name, const char* mime_type, const uint8_t* buffer, size_t len);
-void network_pull(
-    const char* name, const char* mime_type, uint8_t** buffer, size_t* len);
-void network_truncate(void);
-void network_close(void);
+void  network_push(const char* mime_type, uint8_t** buffer, size_t* len,
+     int32_t id, const char* msg, bool ascii85);
+
+void network_pull(const char* mime_type, const uint8_t* buffer, size_t len,
+    char* msg, size_t msg_len, bool ascii85);
 
 /* csv.c */
 CsvDesc* csv_open(const char* path);
