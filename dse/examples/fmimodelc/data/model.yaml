@@ -34,6 +34,8 @@ metadata:
   name: scalar_vector
   labels:
     side: scalar_vector
+    virtual_model_name: __fmu_modelc_runtime__
+    virtual_channel_name: scalar
 spec:
   signals:
     - signal: counter
@@ -47,6 +49,8 @@ metadata:
   name: network_vector
   labels:
     channel: network_vector
+    virtual_model_name: __fmu_modelc_runtime__
+    virtual_channel_name: network
   annotations:
     vector_type: binary
 spec:

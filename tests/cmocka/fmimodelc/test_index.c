@@ -27,6 +27,7 @@ int test_index_setup(void** state)
              .simulation_yaml = "data/simulation.yaml",
              .end_time = 3600,
              .log_level = 5,
+             .virtual_model_name = FMIMODELC_VIRTUAL_MODEL_NAME,
          },
     };
     m->model.sim = calloc(1, sizeof(SimulationSpec));
@@ -57,10 +58,27 @@ void test_index__scalar(void** state)
     fmu.variables.scalar.output = fmu_variable_index_make();
     m = model_runtime_create(m);
 
-    /* Locate the SimBus scalar SV. */
-    SimbusVectorIndex index =
-        simbus_vector_lookup(m->model.sim, "scalar", "counter");
-    assert_non_null(index.sbv);
+    /* Locate the Virtual Model scalar SV */
+    ModelInstanceSpec* vm =
+        modelc_get_model_instance(m->model.sim, FMIMODELC_VIRTUAL_MODEL_NAME);
+    assert_non_null(vm);
+    assert_non_null(vm->model_desc->sv);
+    SignalVector* sv = NULL;
+    for (SignalVector* _ = vm->model_desc->sv; _ && _->name; _++) {
+        if (strcmp(_->alias, "scalar_vector") == 0) {
+            sv = _;
+            break;
+        }
+    }
+    assert_non_null(sv);
+    assert_non_null(sv->name);
+    ModelSignalIndex msi =
+        signal_index(vm->model_desc, "scalar_vector", "counter");
+    assert_non_null(msi.sv);
+    assert_ptr_equal(msi.sv, sv);
+    assert_string_equal(msi.sv->name, "scalar");
+    assert_string_equal(msi.sv->alias, "scalar_vector");
+    assert_string_equal(msi.sv->signal[msi.signal], "counter");
 
     /* Index the scalar signals. */
     fmimodelc_index_scalar_signals(&fmu);
@@ -69,8 +87,7 @@ void test_index__scalar(void** state)
     double* sig_counter = NULL;
     sig_counter = fmu_variable_find(&fmu.variables.scalar.output, 1);
     assert_non_null(sig_counter);
-    assert_string_equal("counter", index.sbv->signal[index.vi]);
-    assert_ptr_equal(sig_counter, &index.sbv->scalar[index.vi]);
+    assert_ptr_equal(sig_counter, &msi.sv->scalar[msi.signal]);
 
     /* Cleanup. */
     model_runtime_destroy(m);
@@ -89,10 +106,27 @@ void test_index__binary(void** state)
     fmu.variables.binary.tx = fmu_variable_index_make();
     m = model_runtime_create(m);
 
-    /* Locate the SimBus network SV. */
-    SimbusVectorIndex index = {};
-    index = simbus_vector_lookup(m->model.sim, "network", "can");
-    assert_non_null(index.sbv);
+    /* Locate the Virtual Model scalar SV */
+    ModelInstanceSpec* vm =
+        modelc_get_model_instance(m->model.sim, FMIMODELC_VIRTUAL_MODEL_NAME);
+    assert_non_null(vm);
+    assert_non_null(vm->model_desc->sv);
+    SignalVector* sv = NULL;
+    for (SignalVector* _ = vm->model_desc->sv; _ && _->name; _++) {
+        if (strcmp(_->alias, "network_vector") == 0) {
+            sv = _;
+            break;
+        }
+    }
+    assert_non_null(sv);
+    assert_non_null(sv->name);
+    ModelSignalIndex msi =
+        signal_index(vm->model_desc, "network_vector", "can");
+    assert_non_null(msi.sv);
+    assert_ptr_equal(msi.sv, sv);
+    assert_string_equal(msi.sv->name, "network");
+    assert_string_equal(msi.sv->alias, "network_vector");
+    assert_string_equal(msi.sv->signal[msi.signal], "can");
 
     /* Index the network signals. */
     fmimodelc_index_binary_signals(&fmu);
@@ -103,7 +137,7 @@ void test_index__binary(void** state)
     uint32_t rx_vref[] = { 2, 4, 6, 8 };
     for (size_t i = 0; i < ARRAY_SIZE(rx_vref); i++) {
         // Each index should have a ModelSignalIndex with the same content.
-        SimbusVectorIndex* var = NULL;
+        FmuSignalVectorIndex* var = NULL;
         var = fmu_variable_find(&fmu.variables.binary.rx, rx_vref[i]);
         assert_non_null(var);
         // TODO: Should this check happen, currently memory is only calloc'ed.
@@ -114,7 +148,7 @@ void test_index__binary(void** state)
     uint32_t tx_vref[] = { 3, 5, 7, 9 };
     for (size_t i = 0; i < ARRAY_SIZE(tx_vref); i++) {
         // Each index should have a ModelSignalIndex with the same content.
-        SimbusVectorIndex* var = NULL;
+        FmuSignalVectorIndex* var = NULL;
         var = fmu_variable_find(&fmu.variables.binary.tx, tx_vref[i]);
         assert_non_null(var);
         // TODO: Should this check happen, currently memory is only calloc'ed.

@@ -112,7 +112,7 @@ static int _load_real(void)
     const char* base = info.dli_fname + dir_len;
 
     size_t path_len = dir_len + strlen("real_") + strlen(base) + 1;
-    char* path = malloc(path_len);
+    char*  path = malloc(path_len);
     if (path == NULL) return -1;
     memcpy(path, info.dli_fname, dir_len);
     snprintf(path + dir_len, path_len - dir_len, "real_%s", base);
@@ -146,8 +146,7 @@ static void _report(void)
         "fmu_excluded=%d\n",
         count, mcl_sum * 1e-3 / (double)count, (double)mcl_ns[count / 2] * 1e-3,
         (double)mcl_ns[count * 95 / 100] * 1e-3,
-        (double)fmu_ns[count / 2] * 1e-3, clock_ns,
-        fmu_time != &no_fmu_time);
+        (double)fmu_ns[count / 2] * 1e-3, clock_ns, fmu_time != &no_fmu_time);
     fclose(fp);
 }
 

@@ -343,18 +343,6 @@ fmi3Status fmi3GetFloat64(fmi3Instance instance,
     assert(instance);
     FmuInstanceData* fmu = (FmuInstanceData*)instance;
 
-    if (fmu->direct_index.map) {
-        /* Direct Indexing via FMI 3 Value Bypass Map: vr == offset address. */
-        for (size_t i = 0; i < nValueReferences; i++) {
-            if (valueReferences[i] > fmu->direct_index.size) {
-                fmu_log(fmu, fmi3Error, "Error", "Invalid direct index");
-                continue;
-            }
-            values[i] = *(double*)(fmu->direct_index.map + valueReferences[i]);
-        }
-        return fmi3OK;
-    }
-
     /* Vector based indexing. */
     for (size_t i = 0; i < nValueReferences; i++) {
         double* signal = fmu_variable_find(
@@ -580,18 +568,6 @@ fmi3Status fmi3SetFloat64(fmi3Instance instance,
     UNUSED(nValues);
     assert(instance);
     FmuInstanceData* fmu = (FmuInstanceData*)instance;
-
-    if (fmu->direct_index.map) {
-        /* Direct Indexing via FMI 2 Value Bypass Map: vr == offset address. */
-        for (size_t i = 0; i < nValueReferences; i++) {
-            if (valueReferences[i] > fmu->direct_index.size) {
-                fmu_log(fmu, fmi3Error, "Error", "Invalid direct index");
-                continue;
-            }
-            *(double*)(fmu->direct_index.map + valueReferences[i]) = values[i];
-        }
-        return fmi3OK;
-    }
 
     /* Vector based indexing. */
     for (size_t i = 0; i < nValueReferences; i++) {

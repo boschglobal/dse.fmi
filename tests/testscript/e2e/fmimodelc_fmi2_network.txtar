@@ -12,7 +12,11 @@ stdout 'Runtime: Simulation YAML: resources/sim/data/simulation.yaml'
 stdout 'Runtime: Model: fmu'
 stdout 'Loading dynamic model: resources/sim/lib/libfmimodelctarget.so'
 stdout 'Configure Channel: scalar_vector'
+stdout 'Channel Name: scalar'
+stdout 'Channel Alias: scalar_vector'
 stdout 'Configure Channel: network_vector'
+stdout 'Channel Name: network'
+stdout 'Channel Alias: network_vector'
 stdout 'ModelCFmu: Runtime Environment Variables:'
 stdout 'ModelCFmu:   set envar: name=TARGET_INST__MSG, value=Bar'
 stdout 'ModelCFmu:   set envar: name=MSG, value=Foo'
@@ -20,13 +24,13 @@ stdout 'ModelCFmu:   Scalar: input=0, output=1'
 stdout 'ModelCFmu:   Binary: rx=4, tx=4'
 stdout 'ModelCFmu:   Encoding: enc=8, dec=8'
 
-stdout 'Importer: Calling fmi2DoStep\(\): model_time=0.004500, step_size=0.000500'
-stdout 'Call model_runtime_step\(\) ...'
-stdout 'Model: RX\[0084\] Hello from Importer \(10\)'
-stdout 'Importer: network message \(RX\): Hello World! from node_id=2'
 stdout 'ENVAR:MSG=Foo'
 stdout 'ENVAR:TARGET_INST__MSG=Bar'
 
+cp stdout output.txt
+exec sed -i 's/\x1b\[[0-9;]*m//g' output.txt
+filecontains output.txt model-rx.txt
+filecontains output.txt importer-rx.txt
 
 -- test.sh --
 SIMER_IMAGE="${SIMER_IMAGE:-ghcr.io/boschglobal/dse-simer:latest}"
@@ -34,6 +38,34 @@ docker run --name simer -i --rm --entrypoint="" --workdir=/repo \
     -v $ENTRYHOSTDIR:/repo \
     -e IMPORTER=$IMPORTER \
     -e FMU_DIR=$FMU_DIR \
-    -e SIMBUS_LOGLEVEL=4 \
+    -e SIMBUS_LOGLEVEL=0 \
     $SIMER_IMAGE \
-        bash -c "/repo/$IMPORTER --verbose $FMU_DIR"
+        bash -c "/repo/$IMPORTER --steps=4 $FMU_DIR"
+
+-- model-rx.txt --
+Model: RX[03eb] Hello World! from node_id=2
+Model: RX[03e8] Importer to FMU RX:0 (step=4)
+Model: RX[03e9] Importer to FMU RX:1 (step=4)
+Model: RX[03ea] Importer to FMU RX:2 (step=4)
+Model: RX[03eb] Importer to FMU RX:3 (step=4)
+-- importer-rx.txt --
+Importer: FMU TX:0 to Importer: Hello World! from node_id=2
+Importer: FMU TX:0 to Importer: Importer to FMU RX:0 (step=4)
+Importer: FMU TX:0 to Importer: Importer to FMU RX:1 (step=4)
+Importer: FMU TX:0 to Importer: Importer to FMU RX:2 (step=4)
+Importer: FMU TX:0 to Importer: Importer to FMU RX:3 (step=4)
+Importer: FMU TX:1 to Importer: Hello World! from node_id=2
+Importer: FMU TX:1 to Importer: Importer to FMU RX:0 (step=4)
+Importer: FMU TX:1 to Importer: Importer to FMU RX:1 (step=4)
+Importer: FMU TX:1 to Importer: Importer to FMU RX:2 (step=4)
+Importer: FMU TX:1 to Importer: Importer to FMU RX:3 (step=4)
+Importer: FMU TX:2 to Importer: Hello World! from node_id=2
+Importer: FMU TX:2 to Importer: Importer to FMU RX:0 (step=4)
+Importer: FMU TX:2 to Importer: Importer to FMU RX:1 (step=4)
+Importer: FMU TX:2 to Importer: Importer to FMU RX:2 (step=4)
+Importer: FMU TX:2 to Importer: Importer to FMU RX:3 (step=4)
+Importer: FMU TX:3 to Importer: Hello World! from node_id=2
+Importer: FMU TX:3 to Importer: Importer to FMU RX:0 (step=4)
+Importer: FMU TX:3 to Importer: Importer to FMU RX:1 (step=4)
+Importer: FMU TX:3 to Importer: Importer to FMU RX:2 (step=4)
+Importer: FMU TX:3 to Importer: Importer to FMU RX:3 (step=4)

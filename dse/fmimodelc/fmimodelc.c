@@ -55,6 +55,8 @@ FmuInstanceData* fmu_create(FmuInstanceData* fmu)
             .vtable = {
                 .set_env = fmimodelc_set_model_env,
             },
+            /* Virtual Model for signal interface. */
+            .virtual_model_name = FMIMODELC_VIRTUAL_MODEL_NAME,
             /* Remaining parameters (step_size, end_time) set by runtime. */
         },
     };
@@ -128,9 +130,8 @@ int32_t fmu_step(
 
     /* Step the model. */
     double model_time = communication_point;
-    fmu_log(fmu, 0, "Trace", "Call model_runtime_step() ...");
-    int rc =
-        model_runtime_step(m, &model_time, communication_point + step_size);
+    double stop_time = communication_point + step_size;
+    int    rc = model_runtime_step(m, &model_time, stop_time);
 
     return (rc == 0 ? 0 : 1);
 }

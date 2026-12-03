@@ -8,11 +8,14 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <ctype.h>
-#include <dse/fmimodelc/fmimodelc.h>
+#include <dse/clib/util/yaml.h>
 #include <dse/fmu/fmu.h>
+#include <dse/fmimodelc/fmimodelc.h>
 #include <dse/modelc/runtime.h>
 #include <dse/modelc/schema.h>
-#include <dse/clib/util/yaml.h>
+
+
+#define ARRAY_SIZE(x) (sizeof(x) / sizeof(x[0]))
 
 
 static SchemaSignalObject* __signal_match;
@@ -53,64 +56,27 @@ static int _signal_group_match_handler(
 }
 
 
-static ChannelSpec* _model_build_channel_spec(
-    ModelInstanceSpec* model_instance, const char* channel_name)
-{
-    _log("Search for channel on MI (%s) by name/alias=%s", model_instance->name,
-        channel_name);
-    const char* selectors[] = { "name" };
-    const char* values[] = { channel_name };
-    YamlNode*   c_node = dse_yaml_find_node_in_seq(
-        model_instance->spec, "channels", selectors, values, 1);
-    if (c_node) {
-        _log(" channel found by name");
-    } else {
-        const char* selectors[] = { "alias" };
-        const char* values[] = { channel_name };
-        c_node = dse_yaml_find_node_in_seq(
-            model_instance->spec, "channels", selectors, values, 1);
-        if (c_node) {
-            _log("  channel found by alias");
-        }
-    }
-    if (c_node == NULL) {
-        _log("Channel node (%s) not found on MI (%s)!", channel_name,
-            model_instance->name);
-        return NULL;
-    }
-
-    ChannelSpec* channel_spec = calloc(1, sizeof(ChannelSpec));
-    channel_spec->name = channel_name;
-    channel_spec->private = c_node;
-    YamlNode* n_node = dse_yaml_find_node(c_node, "name");
-    if (n_node && n_node->scalar) channel_spec->name = n_node->scalar;
-    YamlNode* a_node = dse_yaml_find_node(c_node, "alias");
-    if (a_node && a_node->scalar) channel_spec->alias = a_node->scalar;
-
-    return channel_spec; /* Caller to free. */
-}
-
-
 typedef struct BinaryIndex {
     FmuSignalVectorIndex index; /* Must be first, freed by the owning index. */
     FmuSignalVector      sv;
 } BinaryIndex;
 
 
-static FmuSignalVectorIndex* _binary_index_make(const SimbusVectorIndex* idx)
+static FmuSignalVectorIndex* _binary_index_make(SignalVector* sv, uint32_t idx)
 {
-    /* The FMU layer expects an FmuSignalVector, SimbusVector has a different
-       layout (so can't be referenced directly). */
+    /* The FMU layer expects an FmuSignalVector, map from SignalVector. */
     BinaryIndex* b = calloc(1, sizeof(BinaryIndex));
-    b->sv.count = idx->sbv->count;
-    b->sv.signal = idx->sbv->signal;
-    b->sv.uid = idx->sbv->uid;
-    b->sv.scalar = idx->sbv->scalar;
-    b->sv.binary = idx->sbv->binary;
-    b->sv.length = idx->sbv->length;
-    b->sv.buffer_size = idx->sbv->buffer_size;
+
+    /* Shallow copy. */
+    b->sv.deep_copy = false;
+    b->sv.count = sv->count;
+    b->sv.signal = sv->signal;
+    b->sv.scalar = sv->scalar;
+    b->sv.binary = sv->binary;
+    b->sv.length = sv->length;
+    b->sv.buffer_size = sv->buffer_size;
     b->index.sv = &b->sv;
-    b->index.vi = idx->vi;
+    b->index.vi = idx;
     return &b->index;
 }
 
@@ -123,14 +89,29 @@ static const char** _signal_annotation_list(ModelInstanceSpec* mi,
     __signal_match_name = signal;
 
     /* Select and handle the schema objects. */
-    ChannelSpec*          cs = _model_build_channel_spec(mi, sv->name);
-    SchemaObjectSelector* selector;
-    selector = schema_build_channel_selector(mi, cs, "SignalGroup");
-    if (selector) {
-        schema_object_search(mi, selector, _signal_group_match_handler);
-    }
+    SchemaObjectSelector* selector = NULL;
+    SchemaLabel*          labels = calloc(2, sizeof(SchemaLabel));
+    memcpy(labels,
+        (SchemaLabel[]){
+            {
+                .name = MODEL_RUNTIME_VIRTUAL_MODEL_NAME_LABEL,
+                .value = mi->name,
+            },
+            {
+                .name = MODEL_RUNTIME_VIRTUAL_CHANNEL_NAME_LABEL,
+                .value = sv->name,
+            },
+        },
+        2 * sizeof(SchemaLabel));
+    selector = calloc(1, sizeof(SchemaObjectSelector));
+    *selector = (SchemaObjectSelector){
+        .kind = "SignalGroup",
+        .labels = labels,
+        .labels_len = 2,
+        .data = mi,
+    };
+    schema_object_search(mi, selector, _signal_group_match_handler);
     schema_release_selector(selector);
-    free(cs);
 
     /* Look for the annotation. */
     if (__signal_match) {
@@ -155,68 +136,32 @@ void fmimodelc_index_scalar_signals(FmuInstanceData* fmu)
     RuntimeModelDesc* m = fmu->data;
     assert(m);
 
-    SimpleSet vector_names;
-    set_init(&vector_names);
-    for (ModelInstanceSpec* mi = m->model.sim->instance_list; mi && mi->name;
-        mi++) {
-        for (SignalVector* sv = mi->model_desc->sv; sv && sv->name; sv++) {
-            if (sv->is_binary == true) continue;
-            set_add(&vector_names, sv->name);
-        }
-    }
-    uint64_t vname_count = 0;
-    char**   vname = set_to_array(&vector_names, &vname_count);
-    for (size_t i = 0; i < vname_count; i++) {
-        /* Locate the SimBus vector. */
-        SimbusVectorIndex index =
-            simbus_vector_lookup(m->model.sim, vname[0], NULL);
-        if (index.sbv && index.direct_index.map != NULL) {
-            /* Install the bypass map. */
-            fmu->direct_index.map = index.direct_index.map;
-            fmu->direct_index.size = (uint32_t)index.direct_index.size;
-            _log("  Scalar: bypass map configured: map=%p, size=%u",
-                fmu->direct_index.map, fmu->direct_index.size);
-            break; /* Map is the same for all channels, stop search. */
-        }
-    }
-    for (size_t i = 0; i < vname_count; i++)
-        free(vname[i]);
-    free(vname);
-    set_destroy(&vector_names);
-
-    /* Direct indexing has been configured? */
-    if (fmu->direct_index.map != NULL) {
+    ModelInstanceSpec* vm =
+        modelc_get_model_instance(m->model.sim, FMIMODELC_VIRTUAL_MODEL_NAME);
+    if (vm == NULL || vm->model_desc == NULL) {
+        _log("Error, Index scalar signals failed, no Virtual Model instance.");
         return;
     }
 
-    /* Vector based indexing. */
-    for (ModelInstanceSpec* mi = m->model.sim->instance_list; mi && mi->name;
-        mi++) {
-        for (SignalVector* sv = mi->model_desc->sv; sv && sv->name; sv++) {
-            if (sv->is_binary == true) continue;
+    for (SignalVector* sv = vm->model_desc->sv; sv && sv->name; sv++) {
+        if (sv->is_binary == true) continue;
 
-            for (uint32_t i = 0; i < sv->count; i++) {
-                /* Value Reference. */
-                const char* vref =
-                    signal_annotation(sv, i, "fmi_variable_vref", NULL);
-                if (vref == NULL) continue;
+        for (uint32_t i = 0; i < sv->count; i++) {
+            double* scalar = &sv->scalar[i];
 
-                /* Locate the SimBus variable. */
-                SimbusVectorIndex index =
-                    simbus_vector_lookup(m->model.sim, sv->name, sv->signal[i]);
-                if (index.sbv == NULL) continue;
-                double* scalar = &index.sbv->scalar[index.vi];
-                if (scalar == NULL) continue;
+            /* Value Reference. */
+            const char* vref =
+                signal_annotation(sv, i, "fmi_variable_vref", NULL);
+            if (vref == NULL) continue;
 
-                /* Index based on causality. */
-                const char* causality =
-                    signal_annotation(sv, i, "fmi_variable_causality", NULL);
-                uint32_t vr = (uint32_t)strtoul(vref, NULL, 10);
-                if (strcmp(causality, "output") == 0) {
-                    fmu_variable_add(&fmu->variables.scalar.output, vr, scalar);
-                } else if (strcmp(causality, "input") == 0) {
-                    fmu_variable_add(&fmu->variables.scalar.input, vr, scalar);
-                }
+            /* Index based on causality. */
+            const char* causality =
+                signal_annotation(sv, i, "fmi_variable_causality", NULL);
+            uint32_t vr = (uint32_t)strtoul(vref, NULL, 10);
+            if (strcmp(causality, "output") == 0) {
+                fmu_variable_add(&fmu->variables.scalar.output, vr, scalar);
+            } else if (strcmp(causality, "input") == 0) {
+                fmu_variable_add(&fmu->variables.scalar.input, vr, scalar);
             }
         }
     }
@@ -234,59 +179,53 @@ void fmimodelc_index_binary_signals(FmuInstanceData* fmu)
     RuntimeModelDesc* m = fmu->data;
     assert(m);
 
-    for (ModelInstanceSpec* mi = m->model.sim->instance_list; mi && mi->name;
-        mi++) {
-        for (SignalVector* sv = mi->model_desc->sv; sv && sv->name; sv++) {
-            if (sv->is_binary == false) continue;
+    ModelInstanceSpec* vm =
+        modelc_get_model_instance(m->model.sim, FMIMODELC_VIRTUAL_MODEL_NAME);
+    if (vm == NULL || vm->model_desc == NULL) {
+        _log("Error, Index binary signals failed, no Virtual Model instance.");
+        return;
+    }
 
-            for (uint32_t i = 0; i < sv->count; i++) {
-                /* Value Reference. */
-                const char* vref =
-                    signal_annotation(sv, i, "fmi_variable_vref", NULL);
-                if (vref == NULL) continue;
+    for (SignalVector* sv = vm->model_desc->sv; sv && sv->name; sv++) {
+        if (sv->is_binary == false) continue;
 
-                /* Index according to bus topology. */
-                // dse.standards.fmi-ls-bus-topology.rx_vref: [2,4,6,8]
-                const char** rx_list = _signal_annotation_list(sv->mi, sv,
-                    sv->signal[i], "dse.standards.fmi-ls-bus-topology.rx_vref");
-                if (rx_list) {
-                    for (size_t j = 0; rx_list[j]; j++) {
-                        /* Value Reference for the RX variable. */
-                        const char* rx_vref = rx_list[j];
+        for (uint32_t i = 0; i < sv->count; i++) {
+            /* Value Reference. */
+            const char* vref =
+                signal_annotation(sv, i, "fmi_variable_vref", NULL);
+            if (vref == NULL) continue;
 
-                        /* Locate the SimBus variable. */
-                        SimbusVectorIndex idx = simbus_vector_lookup(
-                            m->model.sim, sv->name, sv->signal[i]);
-                        if (idx.sbv == NULL) continue;
+            /* Index according to bus topology. */
+            // dse.standards.fmi-ls-bus-topology.rx_vref: [2,4,6,8]
+            const char** rx_list = _signal_annotation_list(sv->mi, sv,
+                sv->signal[i], "dse.standards.fmi-ls-bus-topology.rx_vref");
+            if (rx_list) {
+                for (size_t j = 0; rx_list[j]; j++) {
+                    /* Value Reference for the RX variable. */
+                    const char* rx_vref = rx_list[j];
 
-                        /* Complete the index entry. */
-                        fmu_variable_add(&fmu->variables.binary.rx,
-                            (uint32_t)strtoul(rx_vref, NULL, 10),
-                            _binary_index_make(&idx));
-                    }
-                    free(rx_list);
+                    /* Complete the index entry. */
+                    fmu_variable_add(&fmu->variables.binary.rx,
+                        (uint32_t)strtoul(rx_vref, NULL, 10),
+                        _binary_index_make(sv, i));
                 }
+                free(rx_list);
+            }
 
-                // dse.standards.fmi-ls-bus-topology.tx_vref: [3,5,7,9]
-                const char** tx_list = _signal_annotation_list(sv->mi, sv,
-                    sv->signal[i], "dse.standards.fmi-ls-bus-topology.tx_vref");
-                if (tx_list) {
-                    for (size_t j = 0; tx_list[j]; j++) {
-                        /* Value Reference for the TX variable. */
-                        const char* tx_vref = tx_list[j];
+            // dse.standards.fmi-ls-bus-topology.tx_vref: [3,5,7,9]
+            const char** tx_list = _signal_annotation_list(sv->mi, sv,
+                sv->signal[i], "dse.standards.fmi-ls-bus-topology.tx_vref");
+            if (tx_list) {
+                for (size_t j = 0; tx_list[j]; j++) {
+                    /* Value Reference for the TX variable. */
+                    const char* tx_vref = tx_list[j];
 
-                        /* Locate the SimBus variable. */
-                        SimbusVectorIndex idx = simbus_vector_lookup(
-                            m->model.sim, sv->name, sv->signal[i]);
-                        if (idx.sbv == NULL) continue;
-
-                        /* Complete the index entry. */
-                        fmu_variable_add(&fmu->variables.binary.tx,
-                            (uint32_t)strtoul(tx_vref, NULL, 10),
-                            _binary_index_make(&idx));
-                    }
-                    free(tx_list);
+                    /* Complete the index entry. */
+                    fmu_variable_add(&fmu->variables.binary.tx,
+                        (uint32_t)strtoul(tx_vref, NULL, 10),
+                        _binary_index_make(sv, i));
                 }
+                free(tx_list);
             }
         }
     }
@@ -306,39 +245,42 @@ void fmimodelc_index_text_encoding(FmuInstanceData* fmu)
 
     // dse.standards.fmi-ls-binary-to-text.encoding: ascii85
 
-    for (ModelInstanceSpec* mi = m->model.sim->instance_list; mi && mi->name;
-        mi++) {
-        for (SignalVector* sv = mi->model_desc->sv; sv && sv->name; sv++) {
-            if (sv->is_binary == false) continue;
+    ModelInstanceSpec* vm =
+        modelc_get_model_instance(m->model.sim, FMIMODELC_VIRTUAL_MODEL_NAME);
+    if (vm == NULL || vm->model_desc == NULL) {
+        _log("Error, Index text encoding failed, no Virtual Model instance.");
+        return;
+    }
 
-            for (uint32_t i = 0; i < sv->count; i++) {
-                /* Value Reference. */
-                const char* _ =
-                    signal_annotation(sv, i, "fmi_variable_vref", NULL);
-                if (_ == NULL) continue;
+    for (SignalVector* sv = vm->model_desc->sv; sv && sv->name; sv++) {
+        if (sv->is_binary == false) continue;
 
-                /* Encoding. */
-                const char* encoding = signal_annotation(sv, i,
-                    "dse.standards.fmi-ls-binary-to-text.encoding", NULL);
-                if (strcmp(encoding, "ascii85") != 0) continue;
+        for (uint32_t i = 0; i < sv->count; i++) {
+            /* Value Reference. */
+            const char* _ = signal_annotation(sv, i, "fmi_variable_vref", NULL);
+            if (_ == NULL) continue;
 
-                /* Index, all with same encoding (for now). */
-                // dse.standards.fmi-ls-binary-to-text.vref: [[2,3,4,5,6,7,8,9]
-                const char** vref_list = _signal_annotation_list(sv->mi, sv,
-                    sv->signal[i], "dse.standards.fmi-ls-binary-to-text.vref");
-                if (vref_list) {
-                    for (size_t j = 0; vref_list[j]; j++) {
-                        /* Value Reference for the RX variable. */
-                        uint32_t vr = (uint32_t)strtoul(vref_list[j], NULL, 10);
+            /* Encoding. */
+            const char* encoding = signal_annotation(
+                sv, i, "dse.standards.fmi-ls-binary-to-text.encoding", NULL);
+            if (strcmp(encoding, "ascii85") != 0) continue;
 
-                        /* Encoding. */
-                        fmu_variable_add(&fmu->variables.binary.encode_func, vr,
-                            dse_ascii85_encode);
-                        fmu_variable_add(&fmu->variables.binary.decode_func, vr,
-                            dse_ascii85_decode);
-                    }
-                    free(vref_list);
+            /* Index, all with same encoding (for now). */
+            // dse.standards.fmi-ls-binary-to-text.vref: [[2,3,4,5,6,7,8,9]
+            const char** vref_list = _signal_annotation_list(sv->mi, sv,
+                sv->signal[i], "dse.standards.fmi-ls-binary-to-text.vref");
+            if (vref_list) {
+                for (size_t j = 0; vref_list[j]; j++) {
+                    /* Value Reference for the RX variable. */
+                    uint32_t vr = (uint32_t)strtoul(vref_list[j], NULL, 10);
+
+                    /* Encoding. */
+                    fmu_variable_add(&fmu->variables.binary.encode_func, vr,
+                        dse_ascii85_encode);
+                    fmu_variable_add(&fmu->variables.binary.decode_func, vr,
+                        dse_ascii85_decode);
                 }
+                free(vref_list);
             }
         }
     }

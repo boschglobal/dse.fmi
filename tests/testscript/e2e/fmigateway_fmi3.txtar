@@ -27,18 +27,21 @@ stdout 'Setting up the Simbus connection...'
 stdout 'Connected to the Simbus...'
 stdout 'Configure Channel: scalar_vector'
 stdout 'Configure Channel: binary_vector'
+stdout 'Build indexes...'
 stdout 'Scalar: input=2, output=2'
 stdout 'Binary: rx=4, tx=4'
 stdout 'Encoding: enc=8, dec=8'
 
 stdout 'name       : can'
-stdout 'length     : 584'
-stdout 'buffer len : 584'
+stdout 'length     : 616'
+stdout 'buffer len : 616'
 
-stdout 'Importer: Calling fmi3DoStep\(\): model_time=0.004500, step_size=0.000500'
-stdout 'Model: RX\[132\] Hello from Importer \(10\)'
-stdout 'Importer: network message \(RX\): Hello World! from node_id=1'
+#stdout 'Importer: Calling fmi3DoStep\(\): model_time=0.004500, step_size=0.000500'
 
+cp stdout output.txt
+exec sed -i 's/\x1b\[[0-9;]*m//g' output.txt
+filecontains output.txt $WORK/model-rx.txt
+filecontains output.txt $WORK/importer-rx.txt
 
 -- test.sh --
 SIMER_IMAGE="${SIMER_IMAGE:-ghcr.io/boschglobal/dse-simer:latest}"
@@ -48,11 +51,22 @@ docker run --name gateway -i --rm -v $ENTRYWORKDIR/$SIM:/sim \
     --net="host" \
     --entrypoint="" $SIMER_IMAGE \
     bash -c "cd fmu; valgrind -q --leak-check=yes --error-exitcode=808 \
-    ../bin/fmuImporter --verbose" &
+    ../bin/fmuImporter --verbose --step_size=0.0005 --steps=10" &
 
 docker run --name simer -i --rm -v $ENTRYWORKDIR/$SIM:/sim \
     --env SIMBUS_LOGLEVEL=4 \
     --env target_inst:SIMBUS_LOGGER=4 \
     --net="host" \
     $SIMER_IMAGE \
-    -stepsize 0.0005 -endtime 0.005
+    -stepsize 0.0005 -endtime 0.0050
+
+-- model-rx.txt --
+[target_inst] Model: RX[1000] Importer to FMU RX:0 (step=10)
+[target_inst] Model: RX[1001] Importer to FMU RX:1 (step=10)
+[target_inst] Model: RX[1002] Importer to FMU RX:2 (step=10)
+[target_inst] Model: RX[1003] Importer to FMU RX:3 (step=10)
+-- importer-rx.txt --
+Importer: FMU TX:0 to Importer: Hello World! from node_id=1
+Importer: FMU TX:1 to Importer: Hello World! from node_id=1
+Importer: FMU TX:2 to Importer: Hello World! from node_id=1
+Importer: FMU TX:3 to Importer: Hello World! from node_id=1

@@ -12,54 +12,6 @@
 
 #define UNUSED(x) ((void)x)
 
-bool signal_bus_enabled = false;
-
-
-typedef struct NetworkSignal {
-    const char* name;
-    const char* mime_type;
-    NCODEC*     nc;
-} NetworkSignal;
-
-int NetworkSignalCompar(const void* left, const void* right)
-{
-    const NetworkSignal* l = left;
-    const NetworkSignal* r = right;
-    return strcmp(l->name, r->name);
-}
-
-static Vector ns_v = { 0 }; /* NetworkSignal */
-
-
-static NetworkSignal* _get_network_signal(
-    const char* name, const char* mime_type)
-{
-    if (ns_v.capacity == 0) {
-        ns_v = vector_make(sizeof(NetworkSignal), 0, NetworkSignalCompar);
-    }
-    NetworkSignal* ns =
-        vector_find(&ns_v, &(NetworkSignal){ .name = name }, 0, NULL);
-    if (ns == NULL) {
-        if (mime_type == NULL) return NULL;
-        NCodecInstance* nc = ncodec_create(mime_type);
-        if (nc) nc->stream = ncodec_buffer_stream_create(1024);
-        vector_push(&ns_v,
-            &(NetworkSignal){ .name = name, .mime_type = mime_type, .nc = nc });
-        vector_sort(&ns_v);
-    }
-    return vector_find(&ns_v, &(NetworkSignal){ .name = name }, 0, NULL);
-}
-
-static void _network_signal_close(void* item, void* data)
-{
-    UNUSED(data);
-    NetworkSignal* ns = item;
-    if (ns->nc) {
-        ncodec_close(ns->nc);
-        ns->nc = NULL;
-    }
-}
-
 
 char* network_mime_type_value(const char* mime_type, const char* key)
 {
@@ -79,93 +31,107 @@ char* network_mime_type_value(const char* mime_type, const char* key)
 }
 
 
-void network_inject_frame(const char* name, const char* mime_type, int32_t id,
-    uint8_t* data, size_t len)
-{
-    /* Locate the network signal. */
-    NetworkSignal* ns = _get_network_signal(name, mime_type);
-    if (ns == NULL || ns->nc == NULL) return;
-
-    /* Append a frame to the NC. */
-    NCodecInstance* nc = ns->nc;
-    ncodec_seek(nc, 0, NCODEC_SEEK_END);
-    ncodec_write(nc, &(struct NCodecCanMessage){ .frame_id = id,
-                         .frame_type = CAN_FD_BASE_FRAME,
-                         .buffer = data,
-                         .len = len });
-    ncodec_flush(nc);
-}
-
-
-void network_push(
-    const char* name, const char* mime_type, uint8_t* buffer, size_t len)
+/* Push a NCodec Frame to an FMU binary variable, containing msg, and encode if
+ * requested.*/
+void network_push(const char* mime_type, uint8_t** buffer, size_t* len,
+    int32_t id, const char* msg, bool ascii85)
 {
     if (buffer == NULL || len == 0) return;
 
-    /* Locate the network signal. */
-    NetworkSignal* ns = _get_network_signal(name, mime_type);
-    if (ns == NULL || ns->nc == NULL) return;
-
-    /* Append buffer to the underlying NCodec stream. */
-    if (signal_bus_enabled) {
-        /* Only perform Tx -> Rx if signal bus enabled. */
-        NCodecInstance* nc = ns->nc;
-        ncodec_seek(nc, 0, NCODEC_SEEK_END);
-        nc->stream->write(nc, buffer, len);
-    } else {
-        char* type = network_mime_type_value((char*)mime_type, "type");
-        if (strcmp(type, "frame") == 0) {
-            NCodecInstance* nc = ncodec_create(mime_type);
-            if (nc == NULL) return;
-            nc->stream = ncodec_buffer_stream_create(len);
-            nc->stream->write(nc, buffer, len);
-            ncodec_seek(nc, 0, NCODEC_SEEK_SET);
-            NCodecCanMessage msg = {};
-            while (ncodec_read(nc, &msg) >= 0) {
-                printf("Importer: network message (RX): %s\n", msg.buffer);
-            }
-            ncodec_close(nc);
-        }
-        free(type);
-    }
-}
-
-
-void network_pull(
-    const char* name, const char* mime_type, uint8_t** buffer, size_t* len)
-{
-    if (buffer == NULL || len == NULL) return;
+    /* Free and reset the variable buffer/len. */
+    if (*buffer != NULL) free(*buffer);
     *buffer = NULL;
     *len = 0;
 
-    /* Locate the network signal. */
-    NetworkSignal* ns = _get_network_signal(name, mime_type);
-    if (ns == NULL || ns->nc == NULL) return;
+    /* Storage for the Frame. */
+    NCodecInstance* nc = ncodec_create(mime_type);
+    if (nc == NULL) return;
+    nc->stream = ncodec_buffer_stream_create(1024);
 
-    /* Copy and return the underlying NCodec stream. */
-    NCodecInstance* nc = ns->nc;
-    ncodec_seek(nc, 0, NCODEC_SEEK_SET);
-    uint8_t* stream;
-    nc->stream->read(nc, &stream, len, NCODEC_POS_NC);
-    if (*len) {
-        *buffer = malloc(*len); /* Caller to free. */
-        memcpy(*buffer, stream, *len);
+    /* Create the Frame. */
+    char* type = network_mime_type_value((char*)mime_type, "type");
+    if (strcmp(type, "frame") == 0) {
+        ncodec_write(nc, &(struct NCodecCanMessage){
+                             .frame_id = id,
+                             .frame_type = CAN_FD_BASE_FRAME,
+                             .buffer = (uint8_t*)msg,
+                             .len = strlen(msg) + 1,
+                         });
+        ncodec_flush(nc);
     }
+
+    /* Get access to the stream data (containing the frame). */
+    size_t   stream_len = 0;
+    uint8_t* stream_data = NULL;
+    nc->stream->seek(nc, 0, NCODEC_SEEK_SET);
+    nc->stream->read(nc, &stream_data, &stream_len, NCODEC_POS_NC);
+
+    /* Copy the stream to the buffer (i.e. FMU variable)*/
+    if (ascii85) {
+        *buffer = (uint8_t*)ncodec_ascii85_encode(
+            (const char*)stream_data, stream_len);
+        *len = strlen((const char*)*buffer) + 1;
+    } else {
+        *buffer = malloc(stream_len);
+        memcpy(*buffer, stream_data, stream_len);
+        *len = stream_len;
+    }
+
+    /* Release the local resources. */
+    ncodec_close(nc);
+    free(type);
 }
 
 
-void network_truncate(void)
+void network_pull(const char* mime_type, const uint8_t* buffer, size_t len,
+    char* msg, size_t msg_len, bool ascii85)
 {
-    for (size_t i = 0; i < ns_v.length; i++) {
-        NetworkSignal* ns = vector_at(&ns_v, i, NULL);
-        if (ns && ns->nc) {
-            ncodec_truncate(ns->nc);
+    if (msg == NULL || msg_len == 0) return;
+    memset(msg, 0, msg_len);  // will be filled with strings, null separator.
+
+    if (buffer == NULL || len == 0) return;
+    char* msg_pos = msg;
+
+    /* Setup a NCodec. */
+    NCodecInstance* nc = ncodec_create(mime_type);
+    if (nc == NULL) return;
+    nc->stream = ncodec_buffer_stream_create(1024);
+    char* type = network_mime_type_value((char*)mime_type, "type");
+
+    /* Copy buffer into the NCodec stream. */
+    if (ascii85) {
+        size_t _l = 0;
+        char*  _b = ncodec_ascii85_decode((const char*)buffer, &_l);
+        if (_l) {
+            nc->stream->write(nc, (uint8_t*)_b, _l);
+            free(_b);
+        }
+    } else {
+        nc->stream->write(nc, (uint8_t*)buffer, len);
+    }
+
+    /* Read the contained messages, extracting to msg. */
+    ncodec_seek(nc, 0, NCODEC_SEEK_SET);
+    if (strcmp(type, "frame") == 0) {
+        NCodecCanMessage nc_msg = {};
+        while (ncodec_read(nc, &nc_msg) >= 0) {
+            size_t remaining = msg_len - (size_t)(msg_pos - msg);
+            if (remaining < 2) break;
+            if (nc_msg.buffer == NULL || nc_msg.len == 0) continue;
+            const char* payload = (const char*)nc_msg.buffer;
+            const char* end = memchr(payload, '\0', nc_msg.len);
+            size_t payload_len =
+                end ? (size_t)(end - payload) : nc_msg.len;
+            if (payload_len == 0) continue;
+            size_t copy_len = payload_len;
+            if (copy_len > remaining - 2) copy_len = remaining - 2;
+            memcpy(msg_pos, payload, copy_len);
+            msg_pos[copy_len] = '\0';
+            msg_pos += copy_len + 1;
+            *msg_pos = '\0';
+            if (copy_len < payload_len) break;
         }
     }
-}
-
-
-void network_close(void)
-{
-    vector_clear(&ns_v, _network_signal_close, NULL);
+    ncodec_close(nc);
+    free(type);
 }
