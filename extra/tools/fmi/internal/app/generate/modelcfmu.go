@@ -344,17 +344,6 @@ func (c *GenModelCFmuAnnotationCommand) runAnnotateSignalGroups() error {
 			}
 			fmt.Fprintf(flag.CommandLine.Output(), "Annotate SignalGroup: %s (%s)\n", doc.Metadata.Name, doc.File)
 			signalGroupDoc := &c.index.DocMap["SignalGroup"][i]
-			simbusChannelName, err := lookupSimBusChannelName(c.index, signalGroupDoc)
-			if err != nil {
-				slog.Error("SignalGroup not associated with SimBus channel", "name", doc.Metadata.Name, "file", doc.File, "error", err)
-			} else {
-				if signalGroupDoc.Metadata.Labels == nil {
-					signalGroupDoc.Metadata.Labels = schema_kind.Labels{}
-				}
-				signalGroupDoc.Metadata.Labels["virtual_model_name"] = "__fmu_modelc_runtime__"
-				signalGroupDoc.Metadata.Labels["virtual_channel_name"] = simbusChannelName
-				c.index.Updated(signalGroupDoc.File)
-			}
 			if err := c.annotateSignalgroup(signalGroupDoc); err != nil {
 				return err
 			}
@@ -500,6 +489,17 @@ func (c *GenModelCFmuAnnotationCommand) annotateSignalgroup(signalgroupDoc *kind
 	if len(ruleset.rules) > 0 {
 		if err := c.applyRule(ruleset, signalgroupDoc); err != nil {
 			return fmt.Errorf("could not apply rules. (%w)", err)
+		}
+
+		simbusChannelName, err := lookupSimBusChannelName(c.index, signalgroupDoc)
+		if err != nil {
+			slog.Error("SignalGroup not associated with SimBus channel", "name", signalgroupDoc.Metadata.Name, "file", signalgroupDoc.File, "error", err)
+		} else {
+			if signalgroupDoc.Metadata.Labels == nil {
+				signalgroupDoc.Metadata.Labels = schema_kind.Labels{}
+			}
+			signalgroupDoc.Metadata.Labels["virtual_model_name"] = "__fmu_modelc_runtime__"
+			signalgroupDoc.Metadata.Labels["virtual_channel_name"] = simbusChannelName
 		}
 
 		// Annotate based on direction (scalar/real).

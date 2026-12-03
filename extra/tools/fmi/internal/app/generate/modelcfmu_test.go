@@ -112,13 +112,24 @@ func TestGenModelCFmuAnnotationLabels(t *testing.T) {
     - name: target_inst`, 1))
 	require.NoError(t, os.WriteFile(stackPath, stack, 0600))
 
+	cmd := NewGenModelCFmuAnnotationCommand("test")
+	require.NoError(t, cmd.Parse([]string{"-sim", simPath, "-signalgroups", "scalar_vector,network"}))
+	require.NoError(t, cmd.Run())
+
+	idx := index.NewYamlFileIndex()
+	idx.Scan(path.Join(simPath, "data"))
+	for _, doc := range idx.DocMap["SignalGroup"] {
+		assert.NotContains(t, doc.Metadata.Labels, "virtual_model_name")
+		assert.NotContains(t, doc.Metadata.Labels, "virtual_channel_name")
+	}
+
 	for range 2 {
 		cmd := NewGenModelCFmuAnnotationCommand("test")
-		require.NoError(t, cmd.Parse([]string{"-sim", simPath, "-signalgroups", "scalar_vector,network"}))
+		require.NoError(t, cmd.Parse([]string{"-sim", simPath, "-signalgroups", "scalar_vector", "-ruleset", "signal-direction"}))
 		require.NoError(t, cmd.Run())
 	}
 
-	idx := index.NewYamlFileIndex()
+	idx = index.NewYamlFileIndex()
 	idx.Scan(path.Join(simPath, "data"))
 	for _, doc := range idx.DocMap["SignalGroup"] {
 		switch doc.Metadata.Name {
@@ -128,8 +139,8 @@ func TestGenModelCFmuAnnotationLabels(t *testing.T) {
 			assert.Equal(t, "scalar", doc.Metadata.Labels["virtual_channel_name"])
 		case "network":
 			assert.Equal(t, "network_vector", doc.Metadata.Labels["channel"])
-			assert.Equal(t, "__fmu_modelc_runtime__", doc.Metadata.Labels["virtual_model_name"])
-			assert.Equal(t, "network", doc.Metadata.Labels["virtual_channel_name"])
+			assert.NotContains(t, doc.Metadata.Labels, "virtual_model_name")
+			assert.NotContains(t, doc.Metadata.Labels, "virtual_channel_name")
 		case "signal":
 			assert.NotContains(t, doc.Metadata.Labels, "virtual_model_name")
 			assert.NotContains(t, doc.Metadata.Labels, "virtual_channel_name")
