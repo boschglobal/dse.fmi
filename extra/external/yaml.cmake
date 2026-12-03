@@ -30,6 +30,7 @@ ExternalProject_Add(dse_external_yaml_build
     EXCLUDE_FROM_ALL    TRUE
     CMAKE_ARGS
         "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5
         -Wno-dev
         -Wno-deprecated
         "-DCMAKE_C_FLAGS=${CMAKE_C_FLAGS}"
