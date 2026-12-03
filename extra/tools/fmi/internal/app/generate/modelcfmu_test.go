@@ -7,6 +7,7 @@ package generate
 import (
 	"os"
 	"path"
+	"strings"
 	"testing"
 
 	"github.com/boschglobal/dse.clib/extra/go/file/index"
@@ -93,6 +94,50 @@ func TestGenModelCFmuAnnotationSignals_Sim(t *testing.T) {
 	}
 	assert.ElementsMatch(t, (*stackYaml.Metadata.Annotations)["model_runtime__yaml_files"].([]interface{}), yamlFiles)
 	assert.Equal(t, (*stackYaml.Metadata.Annotations)["model_runtime__model_inst"], "target_inst")
+}
+
+func TestGenModelCFmuAnnotationLabels(t *testing.T) {
+	simPath := path.Join(t.TempDir(), "sim")
+	require.NoError(t, os.CopyFS(simPath, os.DirFS("../../../test/testdata/modelcfmu/sim")))
+	stackPath := path.Join(simPath, "data/simulation.yaml")
+	stack, err := os.ReadFile(stackPath)
+	require.NoError(t, err)
+	stack = []byte(strings.Replace(string(stack), "    - name: target_inst", `    - name: no_channels
+      uid: 1
+    - name: incomplete_channels
+      uid: 2
+      channels:
+        - name: missing_alias
+        - alias: missing_name
+    - name: target_inst`, 1))
+	require.NoError(t, os.WriteFile(stackPath, stack, 0600))
+
+	for range 2 {
+		cmd := NewGenModelCFmuAnnotationCommand("test")
+		require.NoError(t, cmd.Parse([]string{"-sim", simPath, "-signalgroups", "scalar_vector,network"}))
+		require.NoError(t, cmd.Run())
+	}
+
+	idx := index.NewYamlFileIndex()
+	idx.Scan(path.Join(simPath, "data"))
+	for _, doc := range idx.DocMap["SignalGroup"] {
+		switch doc.Metadata.Name {
+		case "scalar_vector":
+			assert.Equal(t, "scalar_vector", doc.Metadata.Labels["side"])
+			assert.Equal(t, "__fmu_modelc_runtime__", doc.Metadata.Labels["virtual_model_name"])
+			assert.Equal(t, "scalar", doc.Metadata.Labels["virtual_channel_name"])
+		case "network":
+			assert.Equal(t, "network_vector", doc.Metadata.Labels["channel"])
+			assert.Equal(t, "__fmu_modelc_runtime__", doc.Metadata.Labels["virtual_model_name"])
+			assert.Equal(t, "network", doc.Metadata.Labels["virtual_channel_name"])
+		case "signal":
+			assert.NotContains(t, doc.Metadata.Labels, "virtual_model_name")
+			assert.NotContains(t, doc.Metadata.Labels, "virtual_channel_name")
+		default:
+			t.Fatalf("unexpected SignalGroup: %s", doc.Metadata.Name)
+		}
+	}
+	assert.Len(t, idx.DocMap["SignalGroup"], 3)
 }
 
 func TestGenModelCFmuAnnotationSignals_DirectIndex(t *testing.T) {
@@ -185,6 +230,8 @@ func TestGenModelCFmuAnnotationSignals_DirectIndex(t *testing.T) {
 			}
 		}
 		require.NotNil(t, sg)
+		assert.NotContains(t, sg.Metadata.Labels, "virtual_model_name")
+		assert.NotContains(t, sg.Metadata.Labels, "virtual_channel_name")
 		sgSpec := sg.Spec.(*schema_kind.SignalGroupSpec)
 		var s schema_kind.Signal
 		for _, signal := range sgSpec.Signals {
@@ -213,6 +260,9 @@ func TestGenModelCFmuAnnotationSignals_DirectIndex(t *testing.T) {
 			}
 		}
 		require.NotNil(t, sg)
+		assert.Equal(t, "__fmu_modelc_runtime__", sg.Metadata.Labels["virtual_model_name"])
+		assert.Equal(t, check.group, sg.Metadata.Labels["virtual_channel_name"])
+		assert.Equal(t, check.groupAlias, sg.Metadata.Labels["channel"])
 		sgSpec := sg.Spec.(*schema_kind.SignalGroupSpec)
 		var s schema_kind.Signal
 		for _, signal := range sgSpec.Signals {

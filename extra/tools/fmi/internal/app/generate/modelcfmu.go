@@ -344,6 +344,17 @@ func (c *GenModelCFmuAnnotationCommand) runAnnotateSignalGroups() error {
 			}
 			fmt.Fprintf(flag.CommandLine.Output(), "Annotate SignalGroup: %s (%s)\n", doc.Metadata.Name, doc.File)
 			signalGroupDoc := &c.index.DocMap["SignalGroup"][i]
+			simbusChannelName, err := lookupSimBusChannelName(c.index, signalGroupDoc)
+			if err != nil {
+				slog.Error("SignalGroup not associated with SimBus channel", "name", doc.Metadata.Name, "file", doc.File, "error", err)
+			} else {
+				if signalGroupDoc.Metadata.Labels == nil {
+					signalGroupDoc.Metadata.Labels = schema_kind.Labels{}
+				}
+				signalGroupDoc.Metadata.Labels["virtual_model_name"] = "__fmu_modelc_runtime__"
+				signalGroupDoc.Metadata.Labels["virtual_channel_name"] = simbusChannelName
+				c.index.Updated(signalGroupDoc.File)
+			}
 			if err := c.annotateSignalgroup(signalGroupDoc); err != nil {
 				return err
 			}
@@ -369,15 +380,21 @@ func lookupSimBusChannelName(index *index.YamlFileIndex, sgDoc *kind.KindDoc) (s
 	}
 	// For each model (instance) in this stack.
 	for _, model := range *stackSpec.Models {
-		if model.Name == "simbus" {
+		if model.Name == "simbus" || model.Channels == nil {
 			continue
 		}
 		// For each channel of this model.
 	model_channel:
 		for _, channel := range *model.Channels {
+			if channel.Name == nil {
+				continue
+			}
 			// Compare the sgDoc labels with the selectors of this channel.
 			selectorChannel := channel
 			if channel.Selectors == nil {
+				if channel.Alias == nil || model.Model == nil {
+					continue
+				}
 				slog.Info("  stack.model.channel missing selectors", "alias", *channel.Alias)
 				// Search the channels on the Model Definition.
 				for _, modelDfn := range index.DocMap["Model"] {
@@ -385,8 +402,11 @@ func lookupSimBusChannelName(index *index.YamlFileIndex, sgDoc *kind.KindDoc) (s
 						continue
 					}
 					modelDfnSpec := modelDfn.Spec.(*schema_kind.ModelSpec)
+					if modelDfnSpec.Channels == nil {
+						continue
+					}
 					for _, modelChn := range *modelDfnSpec.Channels {
-						if *modelChn.Alias != *channel.Alias {
+						if modelChn.Alias == nil || *modelChn.Alias != *channel.Alias {
 							continue
 						}
 						if channel.Selectors == nil {
@@ -419,7 +439,7 @@ func lookupSimBusChannelName(index *index.YamlFileIndex, sgDoc *kind.KindDoc) (s
 				}
 			}
 			if selectorMatchCount == len(*selectorChannel.Selectors) {
-				slog.Info("SimBus channel found", "name", *channel.Name, "alias", *selectorChannel.Alias)
+				slog.Info("SimBus channel found", "name", *channel.Name, "alias", selectorChannel.Alias)
 				return *channel.Name, nil
 			}
 		}
