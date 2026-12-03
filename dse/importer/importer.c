@@ -326,7 +326,7 @@ static int _run_fmu2_cosim(modelDescription* desc, void* handle,
             while (strlen(p)) {
                 char* msg = NULL;
                 asprintf(&msg, "FMU TX:%zu to Importer: %s", i, p);
-                _log(msg);
+                _log("%s", msg);
                 free(msg);
 
                 p = p + strlen(p) + 1;
