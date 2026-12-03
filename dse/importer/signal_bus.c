@@ -115,9 +115,21 @@ void network_pull(const char* mime_type, const uint8_t* buffer, size_t len,
     if (strcmp(type, "frame") == 0) {
         NCodecCanMessage nc_msg = {};
         while (ncodec_read(nc, &nc_msg) >= 0) {
-            strncpy(
-                msg_pos, (const char*)nc_msg.buffer, msg_len - (msg_pos - msg));
-            msg_pos += strlen((const char*)nc_msg.buffer) + 1;
+            size_t remaining = msg_len - (size_t)(msg_pos - msg);
+            if (remaining < 2) break;
+            if (nc_msg.buffer == NULL || nc_msg.len == 0) continue;
+            const char* payload = (const char*)nc_msg.buffer;
+            const char* end = memchr(payload, '\0', nc_msg.len);
+            size_t payload_len =
+                end ? (size_t)(end - payload) : nc_msg.len;
+            if (payload_len == 0) continue;
+            size_t copy_len = payload_len;
+            if (copy_len > remaining - 2) copy_len = remaining - 2;
+            memcpy(msg_pos, payload, copy_len);
+            msg_pos[copy_len] = '\0';
+            msg_pos += copy_len + 1;
+            *msg_pos = '\0';
+            if (copy_len < payload_len) break;
         }
     }
     ncodec_close(nc);
