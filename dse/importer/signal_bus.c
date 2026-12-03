@@ -120,8 +120,7 @@ void network_pull(const char* mime_type, const uint8_t* buffer, size_t len,
             if (nc_msg.buffer == NULL || nc_msg.len == 0) continue;
             const char* payload = (const char*)nc_msg.buffer;
             const char* end = memchr(payload, '\0', nc_msg.len);
-            size_t payload_len =
-                end ? (size_t)(end - payload) : nc_msg.len;
+            size_t payload_len = end ? (size_t)(end - payload) : nc_msg.len;
             if (payload_len == 0) continue;
             size_t copy_len = payload_len;
             if (copy_len > remaining - 2) copy_len = remaining - 2;

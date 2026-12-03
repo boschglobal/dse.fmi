@@ -50,8 +50,6 @@ type GenModelCFmuCommand struct {
 	modelIdentifier string
 }
 
-const directIndexFile = "direct_index.yaml"
-
 func NewModelCFmuCommand(name string) *GenModelCFmuCommand {
 	c := &GenModelCFmuCommand{commandName: name, fs: flag.NewFlagSet(name, flag.ExitOnError)}
 	c.fs.StringVar(&c.simpath, "sim", "/sim", "Path to simulation (Simer layout)")
@@ -224,10 +222,7 @@ type GenModelCFmuAnnotationCommand struct {
 	mappingFile  string
 	ruleFile     string
 	ruleset      string
-	buildIndex   bool
 	logLevel     int
-
-	directIndex *DirectIndex
 
 	index *index.YamlFileIndex
 	vref  int // Increment before use (i.e. 1, 2, 3...)
@@ -244,7 +239,6 @@ func NewGenModelCFmuAnnotationCommand(name string) *GenModelCFmuAnnotationComman
 	c.fs.StringVar(&c.mappingFile, "mapping", "", "mapping file")
 	c.fs.StringVar(&c.ruleFile, "rule", "", "rules in a csv format")
 	c.fs.StringVar(&c.ruleset, "ruleset", "", "use a predefined set of rules ('signal-direction')")
-	c.fs.BoolVar(&c.buildIndex, "index", false, "build a direct index for the FMU")
 	c.fs.IntVar(&c.logLevel, "log", 4, "Loglevel")
 
 	return c
@@ -275,12 +269,6 @@ func (c *GenModelCFmuAnnotationCommand) Run() error {
 		return fmt.Errorf("simulation folder contains %d Stacks, expected 1", len(c.index.DocMap["Stack"]))
 	}
 
-	// Generate an index file (for FMU Direct Indexing).
-	if c.buildIndex {
-		if err := c.runGenerateDirectIndex(); err != nil {
-			return err
-		}
-	}
 	// Generate the annotations.
 	if err := c.runAnnotateSignalGroups(); err != nil {
 		return err
@@ -437,49 +425,6 @@ func lookupSimBusChannelName(index *index.YamlFileIndex, sgDoc *kind.KindDoc) (s
 	return "", fmt.Errorf("stack contains no Model:Channel with matching selectors")
 }
 
-func (c *GenModelCFmuAnnotationCommand) runGenerateDirectIndex() error {
-	c.directIndex = NewDirectIndex()
-	indexFile := filepath.Join(c.simpath, "data", directIndexFile)
-	fmt.Fprintf(flag.CommandLine.Output(), "Generating Direct Index: %s\n", indexFile)
-
-	filter := []string{}
-	if len(c.signalGroups) > 0 {
-		filter = strings.Split(c.signalGroups, ",")
-	}
-	if signalGroupDocs, ok := c.index.DocMap["SignalGroup"]; ok {
-		for _, doc := range signalGroupDocs {
-			if len(filter) > 0 && !slices.Contains(filter, doc.Metadata.Name) {
-				slog.Info(fmt.Sprintf("SignalGroup filtered: %s", doc.Metadata.Name))
-				continue
-			}
-			if _, ok := (doc.Metadata.Labels)["index"]; ok {
-				// Don't index 'index' SignalGroups.
-				continue
-			}
-			simbusChannelName, err := lookupSimBusChannelName(c.index, &doc)
-			if err != nil {
-				slog.Error(fmt.Sprintf("SignalGroup not associated with SimBus channel: %v", doc.Metadata.Name), "\nfile", doc.File, "\nerror", err)
-				continue
-			}
-			group := c.directIndex.getSignalGroup(simbusChannelName)
-			signalgroupSpec := doc.Spec.(*schema_kind.SignalGroupSpec)
-			for _, signal := range signalgroupSpec.Signals {
-				c.directIndex.addSignal(group.name, signal.Signal)
-			}
-		}
-	}
-
-	c.directIndex.calculateMapOffsets()
-	if err := c.directIndex.writeSignalGroup(indexFile); err != nil {
-		slog.Error("Error writing direct index", "err", err)
-	}
-
-	// Add to index.
-	c.index.Add(indexFile)
-
-	return nil
-}
-
 func (c *GenModelCFmuAnnotationCommand) annotateSignalgroup(signalgroupDoc *kind.KindDoc) error {
 	// Apply annotations.
 	ruleset, err := c.getRuleset()
@@ -509,20 +454,8 @@ func (c *GenModelCFmuAnnotationCommand) annotateSignalgroup(signalgroupDoc *kind
 			if direction, ok := (*signal.Annotations)["fmi_variable_causality"]; ok {
 				if slices.Contains(directions, direction.(string)) {
 					var vref int
-					if c.directIndex != nil {
-						simbusChannelName, err := lookupSimBusChannelName(c.index, signalgroupDoc)
-						if err != nil {
-							continue
-						}
-						if v, found := c.directIndex.getSignalOffset(simbusChannelName, signal.Signal); found {
-							vref = int(v)
-						} else {
-							continue
-						}
-					} else {
-						c.vref += 1
-						vref = c.vref
-					}
+					c.vref += 1
+					vref = c.vref
 					(*signal.Annotations)["fmi_variable_vref"] = vref
 					(*signal.Annotations)["fmi_variable_type"] = "Real"
 					(*signal.Annotations)["fmi_variable_name"] = signal.Signal
